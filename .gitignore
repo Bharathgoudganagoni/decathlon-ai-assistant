@@ -1,0 +1,34 @@
+# Dependencies
+node_modules/
+server/node_modules/
+client/node_modules/
+
+# Environment variables
+.env
+.env.local
+.env.*.local
+server/.env
+client/.env
+
+# Build outputs
+dist/
+server/dist/
+client/dist/
+build/
+
+# Uploaded binaries & local object storage
+server/uploads/
+uploads/
+
+# Logs & test artifacts
+*.log
+npm-debug.log*
+coverage/
+server/coverage/
+client/coverage/
+
+# IDE & OS
+.DS_Store
+Thumbs.db
+.vscode/
+*.swp
