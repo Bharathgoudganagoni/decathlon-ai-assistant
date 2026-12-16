@@ -11,6 +11,7 @@
     "prisma:generate": "node prisma/run-prisma.cjs generate",
     "prisma:migrate": "node prisma/run-prisma.cjs migrate deploy",
     "seed": "tsx prisma/seed.ts",
+    "bootstrap:hq": "tsx prisma/bootstrap-hq.ts",
     "test": "vitest run",
     "test:watch": "vitest"
   },

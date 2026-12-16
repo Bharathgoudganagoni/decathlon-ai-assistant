@@ -15,43 +15,59 @@
    ```sql
    CREATE EXTENSION IF NOT EXISTS vector;
    ```
-3. Copy the pooled/direct PostgreSQL connection string (`DATABASE_URL`).
+3. Copy both PostgreSQL connection strings:
+   - **`DATABASE_URL`**: Must use the **Neon pooled** (`-pooler`) endpoint for application runtime queries (recommended query params: `?sslmode=require&pgbouncer=true&connect_timeout=15`).
+   - **`DIRECT_URL`**: Must use the **Neon direct** (non-`-pooler`) endpoint for Prisma migrations (`prisma migrate deploy`).
 4. Run migrations from `server/`:
    ```bash
    cd server
    npx prisma migrate deploy
    ```
-5. Provision the Head Office record and initial `HQ_ADMIN` safely using environment variables (never commit secrets):
+5. Provision **only** the Head Office system record and initial `HQ_ADMIN` safely using `bootstrap:hq` (with a 12+ character password via temporary process environment variables; never commit secrets or demo data):
    ```bash
-   SEED_HQ_ADMIN_EMAIL="admin@yourdomain.com" SEED_HQ_ADMIN_PASSWORD="your-strong-password" npm run seed
+   cd server
+   npm run bootstrap:hq
    ```
+   *(Requires `DATABASE_URL`, `DIRECT_URL`, `HQ_ADMIN_NAME`, `HQ_ADMIN_EMAIL`, and `HQ_ADMIN_PASSWORD` in the child process environment.)*
 
 ---
 
 ## 3. Backend Deployment (Render)
 You can deploy using the included `render.yaml` blueprint or manually:
 - **Root Directory**: `server`
-- **Build Command**: `npm install && npx prisma generate && npm run build`
+- **Build Command**: `npm install --include=dev && npx prisma generate && npm run build`  
+  *(Includes `devDependencies` such as `prisma` and `typescript` even when `NODE_ENV=production` is set.)*
 - **Start Command**: `npx prisma migrate deploy && npm run start`
 - **Health Check Path**: `/api/health`
 
-Required Render Environment Variables:
+### Required Production Environment Variables
 - `NODE_ENV=production`
-- `PORT=4000`
-- `DATABASE_URL=<neon-or-supabase-connection-string>`
-- `FRONTEND_URL=https://your-app.vercel.app`
+- `DATABASE_URL=<neon-pooled-connection-string>` (Neon `-pooler` host)
+- `DIRECT_URL=<neon-direct-connection-string>` (Neon direct non-pooler host)
+- `JWT_SECRET=<random-64-char-secret>` (must not contain `dev-only`)
+- `JWT_REFRESH_SECRET=<random-64-char-secret>` (must not contain `dev-only`)
+- `FRONTEND_URL=https://your-app.vercel.app` (exact Vercel origin, **no trailing slash**, used for CORS and store chat links)
 - `BACKEND_URL=https://your-api.onrender.com`
-- `JWT_SECRET=<random-64-char-secret>`
-- `JWT_REFRESH_SECRET=<random-64-char-secret>`
-- `AI_PROVIDER=gemini`
 - `GEMINI_API_KEY=<your-gemini-api-key>`
+- `RESEND_API_KEY=<your-resend-api-key>` (required when `NODE_ENV=production` and `EMAIL_PROVIDER=resend`)
+- `EMAIL_FROM="SportAssist Support <support@yourdomain.com>"` (must use a Resend-verified sender domain)
+
+### Defaulted / Optional Environment Variables
+- `PORT` (injected automatically by Render; defaults to `4000` locally)
+- `AI_PROVIDER=gemini`
 - `AI_MODEL=gemini-3.5-flash`
 - `EMBEDDING_MODEL=gemini-embedding-001`
 - `EMBEDDING_DIMENSIONS=768`
-- `EMAIL_PROVIDER=resend`
-- `RESEND_API_KEY=<your-resend-api-key>`
-- `EMAIL_FROM="SportAssist Support <support@yourdomain.com>"`
-- `FILE_STORAGE_PROVIDER=local` (Note: for persistent multi-instance PDF storage on Render, attach a persistent disk mounted at `/var/data/uploads` and set `FILE_STORAGE_LOCAL_DIR=/var/data/uploads`, or configure S3 storage).
+- `RAG_SIMILARITY_THRESHOLD=0.55`
+- `RAG_LESSON_SIMILARITY_THRESHOLD=0.62`
+- `JWT_ACCESS_EXPIRES_IN=15m`, `JWT_REFRESH_EXPIRES_IN=7d`
+- `EMAIL_PROVIDER=resend` (or `smtp` with `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`)
+- `FILE_STORAGE_PROVIDER=local`
+- `FILE_STORAGE_LOCAL_DIR=./uploads`
+- `MAX_UPLOAD_FILE_SIZE_MB=10`
+
+### Uploaded File Persistence on Render
+Render containers use an ephemeral filesystem that resets on every deploy or restart. If you keep `FILE_STORAGE_PROVIDER=local` for uploaded PDFs and price lists, attach a **Render Persistent Disk** (for example mounted at `/var/data/uploads`) and set `FILE_STORAGE_LOCAL_DIR=/var/data/uploads`. Otherwise, uploaded binary files will be lost when the container restarts.
 
 ---
 
