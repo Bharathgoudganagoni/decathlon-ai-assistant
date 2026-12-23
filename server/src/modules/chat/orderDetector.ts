@@ -65,3 +65,36 @@ export function isMedicalOrInjuryQuestion(text: string): boolean {
   const hindiMedical = /(चोट का इलाज|दवाई|दवा|डॉक्टर|दर्द की गोली|फ्रैक्चर|मोच का इलाज)/;
   return medicalPattern.test(text) || hindiMedical.test(text);
 }
+
+/**
+ * Matches standalone conversational greetings without swallowing messages that ask an actual question.
+ */
+export function isPureGreeting(text: string): boolean {
+  const cleaned = text.trim().toLowerCase().replace(/[!?.,।]+/g, '').trim();
+  if (!cleaned || cleaned.length > 40) return false;
+  return /^(?:hi+|hello+|hey+|helo+|hola|namaste|namaskar|good morning|good afternoon|good evening|नमस्ते|नमस्कार|हैलो|हेलो)(?:\s+(?:there|team|store|sir|maam|madam|sportassist))?$/.test(
+    cleaned
+  );
+}
+
+/**
+ * Detects queries asking about store details such as location, address, timings, hours, or holidays.
+ */
+export function isStoreDetailsQuestion(text: string): boolean {
+  const enPattern =
+    /\b(address|location|located|where are you|where is (?:the |this |your )?store|directions|landmark|city|branch|opening hours|store hours|working hours|business hours|timings?|schedule|what time|when (?:do you|does (?:the )?store|are you) (?:open|close)|are you open|is (?:the )?store open|open today|open now|open on sunday|closed today|holiday|holidays|store details|about (?:this |the )?store)\b/i;
+  const hiPattern =
+    /(पता|कहाँ|कहां|लोकेशन|समय|टाइमिंग|कब खुलता|कब बंद|खुला है|बंद है|छुट्टी|स्टोर विवरण|\b(?:kahan|kahaan|pata|samay|timing|kab khulta|kab band|khula hai|chhutti|dukaan|dukan)\b)/i;
+  return enPattern.test(text) || hiPattern.test(text);
+}
+
+/**
+ * Detects broad catalog or price-list overview questions across English and Hindi.
+ */
+export function isCatalogOverviewQuestion(text: string): boolean {
+  const enPattern =
+    /\b(price list|all prices|show prices|catalog|catalogue|what products|which products|what items|what do you sell|products available|sports gear|sports items|everything you sell|list of items)\b/i;
+  const hiPattern =
+    /(क्या[- ]?क्या मिलता|कौन[- ]?कौन से प्रोडक्ट|सामान की लिस्ट|कीमत सूची|रेट लिस्ट|प्रोडक्ट लिस्ट|\b(?:kya kya milta|kimat list|rate list|product list|saman)\b)/i;
+  return enPattern.test(text) || hiPattern.test(text);
+}

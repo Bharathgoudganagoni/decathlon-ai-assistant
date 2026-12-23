@@ -3,13 +3,14 @@ import { prisma } from '../../db/prisma';
 import { withTenantTransaction } from '../../db/tenantContext';
 import { ForbiddenError, NotFoundError } from '../../utils/errors';
 import { findOrCreateStoreCustomer } from '../customers/customers.service';
-import { getStoreOpenStatus } from '../store-settings/openingHours';
+import { formatStoreLocation, getStoreOpenStatus } from '../store-settings/openingHours';
 import { FALLBACK_UNAVAILABLE_MESSAGE, getLlmProvider } from './llm.service';
 import {
   detectLanguage,
   extractOrderNumber,
   isMedicalOrInjuryQuestion,
-  isOrderQuestion
+  isOrderQuestion,
+  isPureGreeting
 } from './orderDetector';
 import { retrieveStoreSupportContext } from './rag.service';
 
@@ -282,6 +283,36 @@ export async function processCustomerMessage(params: {
     });
   }
 
+  // 2B. Friendly store-grounded welcome for pure greetings
+  if (isPureGreeting(params.message)) {
+    const locationPart = formatStoreLocation(store.address, store.city);
+    const openLineEn = storeStatus.isOpen
+      ? `We are currently open (local time ${storeStatus.currentLocalTime} ${store.timezone}).`
+      : `We are currently closed (next opening: ${storeStatus.nextOpeningLabel ?? 'check store schedule'}).`;
+    const openLineHi = storeStatus.isOpen
+      ? `स्टोर अभी खुला है (स्थानीय समय ${storeStatus.currentLocalTime} ${store.timezone})।`
+      : `स्टोर अभी बंद है (अगला खुलने का समय: ${storeStatus.nextOpeningLabel ?? 'स्टोर शेड्यूल देखें'})।`;
+
+    const greetingReply =
+      language === 'hi'
+        ? `नमस्ते! ${store.name}${locationPart ? ` (${locationPart})` : ''} में आपका स्वागत है। ${openLineHi} आप मुझसे स्टोर के समय, पता, खेल उत्पाद व कीमतों, वर्कशॉप सेवाओं, रिटर्न पॉलिसी या अपने ऑर्डर के बारे में पूछ सकते हैं।`
+        : `Hello! Welcome to ${store.name}${locationPart ? ` (${locationPart})` : ''}. ${openLineEn} You can ask me about store opening hours, location, product prices, workshop services, return policies, or your order status.`;
+
+    return saveTurnAndReturn({
+      storeId: store.id,
+      conversationId: conversation.id,
+      customerMessage: params.message,
+      aiContent: greetingReply,
+      storeStatus,
+      metadata: {
+        greeting: true,
+        language,
+        storeOpen: storeStatus.isOpen,
+        nextOpeningLabel: storeStatus.nextOpeningLabel
+      }
+    });
+  }
+
   // 3. RAG Retrieval (Store Lessons -> Store Knowledge/Prices -> Global Knowledge/Prices)
   const retrieval = await retrieveStoreSupportContext({
     storeId: store.id,
@@ -345,7 +376,8 @@ export async function processCustomerMessage(params: {
         similarity: c.similarity
       })),
       storeOpen: storeStatus.isOpen,
-      nextOpeningLabel: storeStatus.nextOpeningLabel
+      nextOpeningLabel: storeStatus.nextOpeningLabel,
+      storeProfileUsed: retrieval.hasStoreProfileMatch
     }
   });
 }

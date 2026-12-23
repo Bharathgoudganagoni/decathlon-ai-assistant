@@ -101,23 +101,34 @@ class GeminiEmbeddingProvider implements EmbeddingProvider {
   }
 
   async embed(text: string, taskType: EmbeddingTaskType = 'RETRIEVAL_DOCUMENT'): Promise<number[]> {
-    const response = await this.client.models.embedContent({
-      model: env.EMBEDDING_MODEL,
-      contents: text,
-      config: {
-        taskType,
-        outputDimensionality: env.EMBEDDING_DIMENSIONS
+    let lastErr: unknown;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const response = await this.client.models.embedContent({
+          model: env.EMBEDDING_MODEL,
+          contents: text,
+          config: {
+            taskType,
+            outputDimensionality: env.EMBEDDING_DIMENSIONS
+          }
+        });
+
+        const values = response.embeddings?.[0]?.values;
+        if (!values || values.length !== env.EMBEDDING_DIMENSIONS) {
+          throw new Error(
+            `Embedding dimension mismatch: expected ${env.EMBEDDING_DIMENSIONS}, got ${values?.length ?? 0}`
+          );
+        }
+
+        return normalizeVector(values);
+      } catch (err) {
+        lastErr = err;
+        if (attempt === 0) {
+          await new Promise((r) => setTimeout(r, 400));
+        }
       }
-    });
-
-    const values = response.embeddings?.[0]?.values;
-    if (!values || values.length !== env.EMBEDDING_DIMENSIONS) {
-      throw new Error(
-        `Embedding dimension mismatch: expected ${env.EMBEDDING_DIMENSIONS}, got ${values?.length ?? 0}`
-      );
     }
-
-    return normalizeVector(values);
+    throw lastErr;
   }
 
   async embedBatch(

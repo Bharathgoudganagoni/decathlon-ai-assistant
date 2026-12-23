@@ -190,6 +190,29 @@ describe('SportAssist AI Multi-Tenant & E2E Integration Tests', () => {
     expect(resB.status).toBe(201);
     storeBId = resB.body.store.id;
 
+    // HQ Admin can list all retail stores, while Head Office (system store) stays excluded
+    const storesListRes = await request(app)
+      .get('/api/stores')
+      .set('Authorization', `Bearer ${hqToken}`);
+    expect(storesListRes.status).toBe(200);
+    const listedStores = storesListRes.body.stores as Array<{ id: string; isSystemRecord: boolean; isActive: boolean }>;
+    expect(listedStores.some((s) => s.id === storeAId && s.isActive && !s.isSystemRecord)).toBe(true);
+    expect(listedStores.some((s) => s.id === storeBId && s.isActive && !s.isSystemRecord)).toBe(true);
+    expect(listedStores.some((s) => s.id === headOfficeId || s.isSystemRecord)).toBe(false);
+
+    // Store Managers cannot be assigned to Head Office system store
+    const headOfficeMgrAttempt = await request(app)
+      .post('/api/users')
+      .set('Authorization', `Bearer ${hqToken}`)
+      .send({
+        storeId: headOfficeId,
+        name: 'Invalid HQ Manager',
+        email: `invalid-hq-mgr-${RUN_ID}@sportassist.test`,
+        password: 'ManagerPass123!'
+      });
+    expect(headOfficeMgrAttempt.status).toBe(400);
+    expect(headOfficeMgrAttempt.body.error?.code).toBe('INVALID_STORE');
+
     // HQ creates Manager A and Manager B
     const mgrAEmail = `mgr-a-${RUN_ID}@sportassist.test`;
     const mgrBEmail = `mgr-b-${RUN_ID}@sportassist.test`;
@@ -251,6 +274,11 @@ describe('SportAssist AI Multi-Tenant & E2E Integration Tests', () => {
       .set('Authorization', `Bearer ${storeAMgrToken}`)
       .send({ name: 'Unauthorized Store', slug: `unauth-${RUN_ID}`, timezone: 'Asia/Kolkata' });
     expect(forbiddenStoreCreate.status).toBe(403);
+
+    const forbiddenStoresList = await request(app)
+      .get('/api/stores')
+      .set('Authorization', `Bearer ${storeAMgrToken}`);
+    expect(forbiddenStoresList.status).toBe(403);
   });
 
   it('4 & 12. Knowledge upload (Text, PDF, Price List) & Store A cannot read/modify/delete Store B data', async () => {
@@ -619,5 +647,63 @@ describe('SportAssist AI Multi-Tenant & E2E Integration Tests', () => {
       .set('Authorization', `Bearer ${storeBMgrToken}`)
       .send({ answer: 'Unauthorized reply' });
     expect([403, 404]).toContain(crossPending.status);
+  });
+
+  it('Store DB profile retrieval, greeting welcome, Hindi category price matching, and catalog overview', async () => {
+    const startB = await request(app)
+      .post(`/api/public/chat/${storeBSlug}/start`)
+      .send({ name: 'Dev', email: 'dev@example.com' });
+    expect(startB.status).toBe(201);
+    const convB = startB.body.conversation.id;
+    const custB = startB.body.customer.id;
+
+    // Pure greeting welcomes user with store details without creating a pending question
+    const greetRes = await request(app)
+      .post(`/api/public/chat/${storeBSlug}/message`)
+      .send({ conversationId: convB, customerId: custB, message: 'hi' });
+    expect(greetRes.status).toBe(201);
+    expect(greetRes.body.pendingQuestion).toBeNull();
+    expect(greetRes.body.aiMessage.content).toContain(`Store B ${RUN_ID}`);
+
+    // Real store profile (city + weekly opening hours) comes directly from DB without needing KB upload
+    const detailsRes = await request(app)
+      .post(`/api/public/chat/${storeBSlug}/message`)
+      .send({
+        conversationId: convB,
+        customerId: custB,
+        message: 'Where is your store located and what are your opening hours?'
+      });
+    expect(detailsRes.status).toBe(201);
+    expect(detailsRes.body.pendingQuestion).toBeNull();
+    expect(detailsRes.body.aiMessage.content).toContain('Pune');
+    expect(detailsRes.body.aiMessage.content).toContain('10:00 AM - 9:00 PM');
+
+    // Broad catalog overview and Hindi synonym price lookup retrieve active non-expired DB prices only
+    const startA2 = await request(app)
+      .post(`/api/public/chat/${storeASlug}/start`)
+      .send({ name: 'Neha', email: 'neha@example.com' });
+    const convA2 = startA2.body.conversation.id;
+    const custA2 = startA2.body.customer.id;
+
+    const catalogRes = await request(app)
+      .post(`/api/public/chat/${storeASlug}/message`)
+      .send({
+        conversationId: convA2,
+        customerId: custA2,
+        message: 'What products do you sell and show me your price list?'
+      });
+    expect(catalogRes.status).toBe(201);
+    expect(catalogRes.body.aiMessage.content).toContain('Quechua MH100 Tent');
+    expect(catalogRes.body.aiMessage.content).not.toContain('Expired Promo Bag');
+
+    const hindiSynonymRes = await request(app)
+      .post(`/api/public/chat/${storeASlug}/message`)
+      .send({
+        conversationId: convA2,
+        customerId: custA2,
+        message: 'टेंट की कीमत क्या है?'
+      });
+    expect(hindiSynonymRes.status).toBe(201);
+    expect(hindiSynonymRes.body.aiMessage.content).toContain('4999');
   });
 });

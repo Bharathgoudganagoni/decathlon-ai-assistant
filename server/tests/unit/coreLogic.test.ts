@@ -2,8 +2,11 @@ import { describe, expect, it } from 'vitest';
 import {
   detectLanguage,
   extractOrderNumber,
+  isCatalogOverviewQuestion,
   isMedicalOrInjuryQuestion,
-  isOrderQuestion
+  isOrderQuestion,
+  isPureGreeting,
+  isStoreDetailsQuestion
 } from '../../src/modules/chat/orderDetector';
 import {
   buildDeterministicTestEmbedding,
@@ -16,6 +19,7 @@ import {
 } from '../../src/modules/knowledge/documentParser';
 import {
   DEFAULT_WEEKLY_OPENING_HOURS,
+  formatWeeklyOpeningHoursSummary,
   getStoreOpenStatus
 } from '../../src/modules/store-settings/openingHours';
 
@@ -125,5 +129,22 @@ describe('Core domain logic unit tests', () => {
     const pdfBuf = createMinimalValidPdf('Decathlon Cycle Servicing costs INR 499.');
     const extracted = await extractPdfText(pdfBuf);
     expect(extracted).toContain('Decathlon Cycle Servicing costs INR 499.');
+  });
+
+  it('detects pure greetings, store details questions, and catalog overview questions accurately', () => {
+    expect(isPureGreeting('hi')).toBe(true);
+    expect(isPureGreeting('नमस्ते')).toBe(true);
+    expect(isPureGreeting('hi what is the price of tent?')).toBe(false);
+
+    expect(isStoreDetailsQuestion('Where is this store located and what are your opening hours?')).toBe(true);
+    expect(isStoreDetailsQuestion('स्टोर कहाँ स्थित है और कब खुलता है?')).toBe(true);
+    expect(isStoreDetailsQuestion('What is your return policy?')).toBe(false);
+
+    expect(isCatalogOverviewQuestion('What products do you sell and show me the price list')).toBe(true);
+    expect(isCatalogOverviewQuestion('What is the price of Expired Promo Bag?')).toBe(false);
+
+    const summary = formatWeeklyOpeningHoursSummary(DEFAULT_WEEKLY_OPENING_HOURS);
+    expect(summary).toContain('Monday: 10:00 AM - 9:00 PM');
+    expect(summary).toContain('Sunday: 10:00 AM - 9:00 PM');
   });
 });

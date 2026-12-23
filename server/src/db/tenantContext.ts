@@ -16,12 +16,16 @@ export interface TenantContext {
  */
 export async function withTenantTransaction<T>(
   ctx: TenantContext,
-  fn: (tx: Prisma.TransactionClient) => Promise<T>
+  fn: (tx: Prisma.TransactionClient) => Promise<T>,
+  options?: { maxWait?: number; timeout?: number }
 ): Promise<T> {
-  return prisma.$transaction(async (tx) => {
-    await tx.$executeRaw`SELECT set_config('app.current_store_id', ${ctx.storeId ?? ''}, true)`;
-    await tx.$executeRaw`SELECT set_config('app.current_role', ${ctx.role}, true)`;
-    await tx.$executeRaw`SELECT set_config('app.bypass_rls', ${ctx.bypassRls ? 'true' : 'false'}, true)`;
-    return fn(tx);
-  });
+  return prisma.$transaction(
+    async (tx) => {
+      await tx.$executeRaw`SELECT set_config('app.current_store_id', ${ctx.storeId ?? ''}, true)`;
+      await tx.$executeRaw`SELECT set_config('app.current_role', ${ctx.role}, true)`;
+      await tx.$executeRaw`SELECT set_config('app.bypass_rls', ${ctx.bypassRls ? 'true' : 'false'}, true)`;
+      return fn(tx);
+    },
+    options
+  );
 }

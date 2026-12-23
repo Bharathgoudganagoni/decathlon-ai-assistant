@@ -276,3 +276,44 @@ export function getStoreOpenStatus(
     nextOpeningLabel: null
   };
 }
+
+const ORDERED_DISPLAY_WEEKDAYS: WeekdayKey[] = [
+  'monday',
+  'tuesday',
+  'wednesday',
+  'thursday',
+  'friday',
+  'saturday',
+  'sunday'
+];
+
+/**
+ * Formats normalized weekly store hours (Mon-Sun) into readable 12-hour text for AI grounding.
+ */
+export function formatWeeklyOpeningHoursSummary(openingHours: unknown): string {
+  const normalized = normalizeWeeklyOpeningHours(openingHours);
+  return ORDERED_DISPLAY_WEEKDAYS.map((day) => {
+    const label = day.charAt(0).toUpperCase() + day.slice(1);
+    const sched = normalized[day];
+    if (sched.isClosed || sched.periods.length === 0) {
+      return `${label}: Closed`;
+    }
+    const ranges = sched.periods
+      .map((p) => `${format12Hour(p.open)} - ${format12Hour(p.close)}`)
+      .join(', ');
+    return `${label}: ${ranges}`;
+  }).join('; ');
+}
+
+/**
+ * Formats store address and city cleanly without duplicating the city when already present in the address.
+ */
+export function formatStoreLocation(address?: string | null, city?: string | null): string {
+  const addr = address?.trim() || '';
+  const cityName = city?.trim() || '';
+  if (!addr) return cityName;
+  if (!cityName || addr.toLowerCase().includes(cityName.toLowerCase())) {
+    return addr;
+  }
+  return `${addr}, ${cityName}`;
+}

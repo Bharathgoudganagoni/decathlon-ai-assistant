@@ -1,6 +1,13 @@
 import { env } from '../../config/env';
 import { prisma } from '../../db/prisma';
 import { getEmbeddingProvider, toPgVectorLiteral } from '../embeddings/embeddings.service';
+import {
+  formatWeeklyOpeningHoursSummary,
+  getStoreOpenStatus,
+  normalizeDaySchedule,
+  StoreOpenStatus
+} from '../store-settings/openingHours';
+import { isCatalogOverviewQuestion, isStoreDetailsQuestion } from './orderDetector';
 
 export interface RetrievedLesson {
   id: string;
@@ -32,14 +39,44 @@ export interface RetrievedPriceEntry {
   validUntil: Date | null;
 }
 
+export interface RetrievedStoreProfile {
+  storeId: string;
+  name: string;
+  slug: string;
+  address: string | null;
+  city: string | null;
+  timezone: string;
+  weeklyHoursSummary: string;
+  upcomingExceptions: Array<{
+    date: string;
+    isClosed: boolean;
+    reason: string | null;
+  }>;
+  openStatus: StoreOpenStatus;
+}
+
 export interface RetrievalBundle {
   lessons: RetrievedLesson[];
   storeChunks: RetrievedChunk[];
   globalChunks: RetrievedChunk[];
   storePrices: RetrievedPriceEntry[];
   globalPrices: RetrievedPriceEntry[];
+  storeProfile: RetrievedStoreProfile | null;
+  hasStoreProfileMatch: boolean;
   hasSufficientEvidence: boolean;
 }
+
+const PRICE_SYNONYM_GROUPS: Array<[RegExp, string[]]> = [
+  [/(?:साइकिल)/i, ['cycle', 'bike', 'btwin', 'rockrider', 'helmet']],
+  [/(?:टेंट)/i, ['tent', 'quechua', 'mh100']],
+  [/(?:बैकपैक|बैग)/i, ['backpack', 'nh100', 'quechua']],
+  [/(?:जूते|जूता|दौड़)/i, ['shoes', 'running', 'kalenji', 'kiprun']],
+  [/(?:बैडमिंटन|रैकेट)/i, ['badminton', 'racket', 'perfly', 'shuttle']],
+  [/(?:क्रिकेट|बल्ला)/i, ['cricket', 'bat', 'flx']],
+  [/(?:फुटबॉल)/i, ['football', 'kipsta']],
+  [/(?:योग|योगा|डंबल)/i, ['yoga', 'mat', 'dumbbell', 'domyos']],
+  [/(?:तैराकी|स्विमिंग)/i, ['swim', 'goggles', 'nabaiji']]
+];
 
 function extractSearchTerms(query: string): string[] {
   const stopWords = new Set([
@@ -47,6 +84,7 @@ function extractSearchTerms(query: string): string[] {
     'is',
     'the',
     'price',
+    'prices',
     'of',
     'a',
     'an',
@@ -71,15 +109,47 @@ function extractSearchTerms(query: string): string[] {
     'and',
     'or',
     'when',
-    'where'
+    'where',
+    'की',
+    'का',
+    'के',
+    'क्या',
+    'है',
+    'हैं',
+    'में',
+    'कीमत',
+    'कितनी',
+    'बताएं'
   ]);
 
-  return query
+  const rawTokens = query
     .toLowerCase()
     .replace(/[^\p{L}\p{N}\s-]/gu, ' ')
     .split(/\s+/)
-    .filter((w) => w.length >= 2 && !stopWords.has(w))
-    .slice(0, 6);
+    .filter((w) => w.length >= 2 && !stopWords.has(w));
+
+  const expanded = new Set<string>(rawTokens);
+  for (const [pattern, synonyms] of PRICE_SYNONYM_GROUPS) {
+    if (pattern.test(query)) {
+      for (const s of synonyms) {
+        expanded.add(s);
+      }
+    }
+  }
+
+  return Array.from(expanded).slice(0, 12);
+}
+
+function isAddressOnlyQuery(query: string): boolean {
+  const asksLocation =
+    /\b(address|location|located|where are you|where is|directions|landmark)\b|पता|कहाँ|कहां|लोकेशन|\b(?:kahan|kahaan|pata)\b/i.test(
+      query
+    );
+  const asksHours =
+    /\b(hours?|timings?|schedule|open|closed|holiday|holidays|today|weekend|sunday|monday|tuesday|wednesday|thursday|friday|saturday)\b|समय|टाइमिंग|खुल|बंद|छुट्टी|\b(?:samay|timing|khula|band|kab)\b/i.test(
+      query
+    );
+  return asksLocation && !asksHours;
 }
 
 /**
@@ -223,11 +293,36 @@ export async function retrieveStoreSupportContext(params: {
 
   // 4. Structured non-expired price list matching (store first, then global)
   const terms = extractSearchTerms(params.query);
+  const catalogOverview = isCatalogOverviewQuestion(params.query);
   let storePrices: RetrievedPriceEntry[] = [];
   let globalPrices: RetrievedPriceEntry[] = [];
+  const now = new Date();
+
+  const formatPriceRow = (
+    p: {
+      id: string;
+      knowledgeItemId: string;
+      productName: string;
+      sku: string | null;
+      price: { toString(): string };
+      currency: string;
+      validFrom: Date | null;
+      validUntil: Date | null;
+    },
+    scope: 'STORE' | 'GLOBAL'
+  ): RetrievedPriceEntry => ({
+    id: p.id,
+    knowledgeItemId: p.knowledgeItemId,
+    scope,
+    productName: p.productName,
+    sku: p.sku,
+    price: p.price.toString(),
+    currency: p.currency,
+    validFrom: p.validFrom,
+    validUntil: p.validUntil
+  });
 
   if (terms.length > 0) {
-    const now = new Date();
     const orFilters = terms.flatMap((t) => [
       { productName: { contains: t, mode: 'insensitive' as const } },
       { sku: { contains: t, mode: 'insensitive' as const } }
@@ -245,18 +340,7 @@ export async function retrieveStoreSupportContext(params: {
       },
       take: 8
     });
-
-    storePrices = rawStorePrices.map((p) => ({
-      id: p.id,
-      knowledgeItemId: p.knowledgeItemId,
-      scope: 'STORE',
-      productName: p.productName,
-      sku: p.sku,
-      price: p.price.toString(),
-      currency: p.currency,
-      validFrom: p.validFrom,
-      validUntil: p.validUntil
-    }));
+    storePrices = rawStorePrices.map((p) => formatPriceRow(p, 'STORE'));
 
     const rawGlobalPrices = await prisma.priceListEntry.findMany({
       where: {
@@ -274,26 +358,101 @@ export async function retrieveStoreSupportContext(params: {
       },
       take: 8
     });
-
-    globalPrices = rawGlobalPrices.map((p) => ({
-      id: p.id,
-      knowledgeItemId: p.knowledgeItemId,
-      scope: 'GLOBAL',
-      productName: p.productName,
-      sku: p.sku,
-      price: p.price.toString(),
-      currency: p.currency,
-      validFrom: p.validFrom,
-      validUntil: p.validUntil
-    }));
+    globalPrices = rawGlobalPrices.map((p) => formatPriceRow(p, 'GLOBAL'));
   }
+
+  if (catalogOverview && storePrices.length === 0) {
+    const rawStoreCatalog = await prisma.priceListEntry.findMany({
+      where: {
+        storeId: params.storeId,
+        knowledgeItem: { isActive: true, scope: 'STORE', processingStatus: 'COMPLETED' },
+        AND: [
+          { OR: [{ validUntil: null }, { validUntil: { gte: now } }] },
+          { OR: [{ validFrom: null }, { validFrom: { lte: now } }] }
+        ]
+      },
+      orderBy: { productName: 'asc' },
+      take: 12
+    });
+    storePrices = rawStoreCatalog.map((p) => formatPriceRow(p, 'STORE'));
+  }
+
+  if (catalogOverview && storePrices.length === 0 && globalPrices.length === 0) {
+    const rawGlobalCatalog = await prisma.priceListEntry.findMany({
+      where: {
+        knowledgeItem: {
+          isActive: true,
+          scope: 'GLOBAL',
+          processingStatus: 'COMPLETED',
+          store: { isSystemRecord: true }
+        },
+        AND: [
+          { OR: [{ validUntil: null }, { validUntil: { gte: now } }] },
+          { OR: [{ validFrom: null }, { validFrom: { lte: now } }] }
+        ]
+      },
+      orderBy: { productName: 'asc' },
+      take: 12
+    });
+    globalPrices = rawGlobalCatalog.map((p) => formatPriceRow(p, 'GLOBAL'));
+  }
+
+  // 5. Real store profile & schedule from PostgreSQL stores + store_hours_exceptions
+  const storeRecord = await prisma.store.findUnique({
+    where: { id: params.storeId },
+    include: {
+      storeHoursExceptions: {
+        orderBy: { exceptionDate: 'asc' }
+      }
+    }
+  });
+
+  let storeProfile: RetrievedStoreProfile | null = null;
+  if (storeRecord && !storeRecord.isSystemRecord) {
+    const openStatus = getStoreOpenStatus(storeRecord, storeRecord.storeHoursExceptions);
+    const upcomingExceptions = storeRecord.storeHoursExceptions
+      .map((ex) => {
+        const date = ex.exceptionDate.toISOString().slice(0, 10);
+        const normalizedDay = normalizeDaySchedule(ex.openingHours);
+        const customHours =
+          !ex.isClosed && normalizedDay.periods.length > 0
+            ? normalizedDay.periods.map((p) => `${p.open}-${p.close}`).join(', ')
+            : null;
+        return {
+          date,
+          isClosed: ex.isClosed,
+          reason: ex.reason ? `${ex.reason}${customHours ? ` (${customHours})` : ''}` : customHours
+        };
+      })
+      .filter((ex) => ex.date >= openStatus.currentLocalDate)
+      .slice(0, 5);
+
+    storeProfile = {
+      storeId: storeRecord.id,
+      name: storeRecord.name,
+      slug: storeRecord.slug,
+      address: storeRecord.address?.trim() || null,
+      city: storeRecord.city?.trim() || null,
+      timezone: storeRecord.timezone,
+      weeklyHoursSummary: formatWeeklyOpeningHoursSummary(storeRecord.openingHours),
+      upcomingExceptions,
+      openStatus
+    };
+  }
+
+  const hasStoreProfileMatch = Boolean(
+    storeProfile &&
+      isStoreDetailsQuestion(params.query) &&
+      (!isAddressOnlyQuery(params.query) || Boolean(storeProfile.address || storeProfile.city))
+  );
 
   const hasSufficientEvidence =
     lessons.length > 0 ||
     storeChunks.length > 0 ||
     globalChunks.length > 0 ||
     storePrices.length > 0 ||
-    globalPrices.length > 0;
+    globalPrices.length > 0 ||
+    hasStoreProfileMatch;
 
   return {
     lessons,
@@ -301,6 +460,8 @@ export async function retrieveStoreSupportContext(params: {
     globalChunks,
     storePrices,
     globalPrices,
+    storeProfile,
+    hasStoreProfileMatch,
     hasSufficientEvidence
   };
 }

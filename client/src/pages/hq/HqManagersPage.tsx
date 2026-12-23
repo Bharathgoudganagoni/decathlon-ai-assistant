@@ -69,7 +69,11 @@ export function HqManagersPage() {
   });
 
   const managers = managersQuery.data?.users ?? [];
-  const stores = storesQuery.data?.stores ?? [];
+  const rawStores = storesQuery.data?.stores ?? [];
+  const stores = [...rawStores]
+    .filter((s) => !s.isSystemRecord)
+    .sort((a, b) => Number(b.isActive) - Number(a.isActive));
+  const defaultStoreId = stores.find((s) => s.isActive)?.id ?? stores[0]?.id ?? '';
 
   const columns: ColumnDef<ManagerDto>[] = [
     {
@@ -139,7 +143,10 @@ export function HqManagersPage() {
         <button
           type="button"
           onClick={() => {
-            setForm((prev) => ({ ...prev, storeId: prev.storeId || stores[0]?.id || '' }));
+            if (storesQuery.isError) {
+              void storesQuery.refetch();
+            }
+            setForm((prev) => ({ ...prev, storeId: prev.storeId || defaultStoreId }));
             setShowCreate(true);
           }}
           className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-2 text-sm font-medium text-white hover:bg-blue-700"
@@ -171,20 +178,52 @@ export function HqManagersPage() {
           className="space-y-4"
         >
           <div>
-            <label className="block text-sm font-medium text-slate-700">Assigned Store</label>
+            <label htmlFor="create-manager-store" className="block text-sm font-medium text-slate-700">
+              Assigned Store
+            </label>
             <select
+              id="create-manager-store"
               required
+              disabled={storesQuery.isLoading || storesQuery.isError || stores.length === 0}
               value={form.storeId}
               onChange={(e) => setForm({ ...form, storeId: e.target.value })}
-              className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+              className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm disabled:bg-slate-100 disabled:text-slate-500"
             >
-              <option value="">Select store...</option>
+              <option value="">
+                {storesQuery.isLoading
+                  ? 'Loading stores...'
+                  : storesQuery.isError
+                    ? 'Failed to load stores'
+                    : stores.length === 0
+                      ? 'No retail stores available'
+                      : 'Select store...'}
+              </option>
               {stores.map((s) => (
                 <option key={s.id} value={s.id}>
-                  {s.name} ({s.slug})
+                  {s.name} ({s.slug}){s.isActive ? '' : ' (Inactive)'}
                 </option>
               ))}
             </select>
+            {storesQuery.isError ? (
+              <div className="mt-2 flex items-center justify-between gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+                <span>Failed to load stores: {(storesQuery.error as Error).message}</span>
+                <button
+                  type="button"
+                  onClick={() => void storesQuery.refetch()}
+                  className="shrink-0 font-semibold underline hover:text-red-900"
+                >
+                  Retry
+                </button>
+              </div>
+            ) : !storesQuery.isLoading && stores.length === 0 ? (
+              <div className="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+                No retail stores available yet. Store managers cannot be assigned to Head Office—please{' '}
+                <a href="/hq/stores" className="font-semibold underline hover:text-amber-950">
+                  create a retail store
+                </a>{' '}
+                first.
+              </div>
+            ) : null}
           </div>
           <div>
             <label className="block text-sm font-medium text-slate-700">Full Name</label>

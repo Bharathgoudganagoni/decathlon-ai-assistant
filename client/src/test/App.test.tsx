@@ -6,6 +6,7 @@ import { AuthProvider } from '../context/AuthContext';
 import { ToastProvider } from '../context/ToastContext';
 import { CustomerChatPage } from '../pages/CustomerChatPage';
 import { LoginPage } from '../pages/LoginPage';
+import { HqManagersPage } from '../pages/hq/HqManagersPage';
 
 function renderWithProviders(ui: React.ReactElement, initialEntries = ['/']) {
   const qc = new QueryClient({
@@ -117,5 +118,141 @@ describe('Frontend UI flows', () => {
       expect(screen.getByPlaceholderText(/Type your question/i)).toBeInTheDocument();
     });
     expect(fetchMock).toHaveBeenCalled();
+  });
+
+  it('shows clear guidance when no retail stores exist and allows retry on store fetch failure', async () => {
+    let failStores = true;
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes('/api/users')) {
+        return new Response(JSON.stringify({ users: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' }
+        });
+      }
+      if (url.includes('/api/stores')) {
+        if (failStores) {
+          return new Response(
+            JSON.stringify({ error: { message: 'Temporary store service error' } }),
+            { status: 500, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        return new Response(JSON.stringify({ stores: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' }
+        });
+      }
+      return new Response(JSON.stringify({}), { status: 404 });
+    });
+
+    renderWithProviders(<HqManagersPage />, ['/hq/managers']);
+
+    fireEvent.click(screen.getByRole('button', { name: /add manager/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/failed to load stores: temporary store service error/i)).toBeInTheDocument();
+    });
+
+    failStores = false;
+    fireEvent.click(screen.getByRole('button', { name: /retry/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/no retail stores available yet/i)).toBeInTheDocument();
+      expect(screen.getByRole('link', { name: /create a retail store/i })).toHaveAttribute('href', '/hq/stores');
+    });
+    expect(screen.getByLabelText(/assigned store/i)).toBeDisabled();
+    expect(fetchMock).toHaveBeenCalled();
+  });
+
+  it('populates Assigned Store dropdown with retail stores (active first, system stores excluded)', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes('/api/users')) {
+        return new Response(JSON.stringify({ users: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' }
+        });
+      }
+      if (url.includes('/api/stores')) {
+        return new Response(
+          JSON.stringify({
+            stores: [
+              {
+                id: '00000000-0000-0000-0000-000000000001',
+                name: 'SportAssist Head Office',
+                slug: 'head-office',
+                address: null,
+                city: 'Bengaluru',
+                timezone: 'Asia/Kolkata',
+                openingHours: {},
+                isSystemRecord: true,
+                isActive: true,
+                chatUrl: null,
+                chatPath: null,
+                createdAt: new Date().toISOString(),
+                updatedAt: new Date().toISOString()
+              },
+              {
+                id: '00000000-0000-0000-0000-000000000002',
+                name: 'Decathlon Old Store',
+                slug: 'decathlon-old',
+                address: null,
+                city: 'Pune',
+                timezone: 'Asia/Kolkata',
+                openingHours: {},
+                isSystemRecord: false,
+                isActive: false,
+                chatUrl: null,
+                chatPath: '/chat/decathlon-old',
+                createdAt: new Date().toISOString(),
+                updatedAt: new Date().toISOString()
+              },
+              {
+                id: '00000000-0000-0000-0000-000000000003',
+                name: 'Decathlon Hyderabad',
+                slug: 'decathlon-hyderabad',
+                address: null,
+                city: 'Hyderabad',
+                timezone: 'Asia/Kolkata',
+                openingHours: {},
+                isSystemRecord: false,
+                isActive: true,
+                chatUrl: null,
+                chatPath: '/chat/decathlon-hyderabad',
+                createdAt: new Date().toISOString(),
+                updatedAt: new Date().toISOString()
+              }
+            ]
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response(JSON.stringify({}), { status: 404 });
+    });
+
+    renderWithProviders(<HqManagersPage />, ['/hq/managers']);
+
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(expect.stringContaining('/api/stores'), expect.anything());
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /add manager/i }));
+
+    await waitFor(() => {
+      expect(screen.getByRole('option', { name: /Decathlon Hyderabad/i })).toBeInTheDocument();
+    });
+
+    const select = screen.getByLabelText(/assigned store/i) as HTMLSelectElement;
+    expect(select).toBeEnabled();
+    const optionTexts = Array.from(select.options).map((o) => o.textContent);
+
+    expect(optionTexts).toEqual([
+      'Select store...',
+      'Decathlon Hyderabad (decathlon-hyderabad)',
+      'Decathlon Old Store (decathlon-old) (Inactive)'
+    ]);
+
+    fireEvent.change(select, { target: { value: '00000000-0000-0000-0000-000000000003' } });
+    expect(select.value).toBe('00000000-0000-0000-0000-000000000003');
   });
 });
